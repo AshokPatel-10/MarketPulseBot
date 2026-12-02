@@ -1,0 +1,20 @@
+name: MarketPulse News Event Radar
+on:
+  schedule:
+    - cron: '*/15 3-10 * * 1-5' # every 15 min, roughly 08:30-16:15 Asia/Kolkata
+  workflow_dispatch:
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Wake Render and scan recent event headlines
+        env:
+          MARKETPULSE_JOB: news
+          RENDER_BASE_URL: ${{ secrets.RENDER_BASE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: python scripts/trigger.py

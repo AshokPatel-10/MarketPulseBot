@@ -1,0 +1,20 @@
+name: MarketPulse Mid-Session
+on:
+  schedule:
+    - cron: '0 7 * * 1-5' # 12:30 Asia/Kolkata
+  workflow_dispatch:
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Wake Render and send mid-session report
+        env:
+          MARKETPULSE_JOB: midday
+          RENDER_BASE_URL: ${{ secrets.RENDER_BASE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: python scripts/trigger.py
