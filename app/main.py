@@ -3,6 +3,7 @@ from __future__ import annotations
 import hmac
 import logging
 from contextlib import asynccontextmanager
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -85,12 +86,12 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="MarketPulse Telegram Bot", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="MarketPulse Telegram Bot", version="2.0.0", lifespan=lifespan)
 
 
 @app.get("/")
 async def root() -> dict[str, Any]:
-    return {"name": "MarketPulseBot", "status": "running", "health": "/health"}
+    return {"name": "MarketPulseBot", "version": "2.0.0", "status": "running", "health": "/health"}
 
 
 @app.get("/health")
@@ -140,11 +141,14 @@ async def _handle_command(message: dict[str, Any]) -> None:
 /market — Full market snapshot
 /nifty — NIFTY/Bank NIFTY option-chain structure
 /scan — F&O stock momentum scan
-/news — Recent market-moving headlines
+/news — Recent market headlines
+/events — High-impact corporate / regulatory events
+/watchlist — Your tracked F&O stocks
+/lotcost PREMIUM LOT_SIZE — Check one-lot option cost
 /status — Data and bot configuration
 /help — This command list
 
-Scheduled: 08:00 pre-market, 12:30 mid-session, 19:00 post-close & next-day plan (IST). News event radar runs every 15 minutes during the Indian market window, subject to GitHub Actions scheduling delays.""")
+Scheduled reports: 08:00 pre-market, 12:30 mid-session, 19:00 post-close (weekdays, IST). The independent news radar checks every 15 minutes during the Indian cash-market window, every 30 minutes pre-market/after-hours on weekdays and hourly on weekends. GitHub schedule timing is best-effort.""")
     elif command in ("/market", "/nifty"):
         await send_message(chat_id, await build_report("market"))
     elif command == "/scan":
@@ -154,11 +158,41 @@ Scheduled: 08:00 pre-market, 12:30 mid-session, 19:00 post-close & next-day plan
         if not items:
             await send_message(chat_id, "No recent matching news items were returned by the RSS feeds.")
         else:
-            body = ["📰 RECENT MARKET NEWS"]
+            body = ["📰 RECENT INDIA MARKET NEWS"]
             for item in items:
                 stamp = item["published_at"].astimezone(IST).strftime("%d %b %I:%M %p IST")
-                body.append(f"• {item['title']}\n  {item['source']} · {stamp}\n  {item['link']}")
-            await send_message(chat_id, "\n".join(body))
+                label = f"[{item.get('severity', 'LOW')} · {item.get('event_type', 'NEWS')}]"
+                body.append(f"• {label} {item['title']}\n  {item['source']} · {stamp}\n  {item['link']}")
+            await send_message(chat_id, "\n\n".join(body))
+    elif command == "/events":
+        items = await fetch_news(hours=48, max_items=60)
+        events = [item for item in items if item.get("severity") == "HIGH"][:10]
+        if not events:
+            await send_message(chat_id, "No high-impact corporate or regulatory headlines found in the last 48 hours.")
+        else:
+            body = ["🚨 HIGH-IMPACT EVENTS · LAST 48 HOURS"]
+            for item in events:
+                stamp = item["published_at"].astimezone(IST).strftime("%d %b %I:%M %p IST")
+                tracked = f" · Watchlist: {', '.join(item['watchlist_matches'])}" if item.get("watchlist_matches") else ""
+                body.append(f"• {item['event_type']}{tracked}\n{item['title']}\n{item['source']} · {stamp}\n{item['link']}")
+            await send_message(chat_id, "\n\n".join(body))
+    elif command == "/watchlist":
+        await send_message(chat_id, "📌 TRACKED STOCKS\n" + ", ".join(settings.watchlist) + "\n\nEdit WATCHLIST in Render → Environment to change this list, then redeploy.")
+    elif command == "/lotcost":
+        parts = text.split()
+        if len(parts) != 3:
+            await send_message(chat_id, "Usage: /lotcost PREMIUM LOT_SIZE\nExample: /lotcost 12.50 75\nPremium and lot size must be verified with your broker.")
+        else:
+            try:
+                premium = Decimal(parts[1].replace(",", ""))
+                lot_size = int(parts[2].replace(",", ""))
+                if premium <= 0 or lot_size <= 0 or not premium.is_finite():
+                    raise ValueError("Values must be positive")
+                outlay = premium * lot_size
+                note = option_cost_check(float(premium), lot_size, settings.capital_inr, settings.max_risk_per_trade_inr)
+                await send_message(chat_id, f"🧮 ONE-LOT OPTION COST CHECK\nPremium: ₹{premium:,.2f}\nLot size: {lot_size:,}\nEstimated premium outlay / maximum premium loss: ₹{outlay:,.2f}\nCapital: ₹{settings.capital_inr:,.0f}\n\n{note}\n\nThis is arithmetic only. It does not validate the contract or execute an order.")
+            except (InvalidOperation, ValueError):
+                await send_message(chat_id, "Invalid input. Example: /lotcost 12.50 75")
     elif command == "/status":
         await send_message(chat_id, """⚙️ MARKETPULSE STATUS
 Telegram: configured
@@ -166,13 +200,15 @@ Upstox market data: {upstox}
 Authorized user IDs: {users}
 Capital configured: ₹{capital:,.0f}
 Risk guideline per idea: ₹{risk:,.0f}
-Scheduling: GitHub Actions → Render HTTPS endpoint
-Storage: no paid database; no local state required
+Tracked stocks: {watchlist}
+Scheduled reports: 08:00 / 12:30 / 19:00 IST on weekdays
+News radar: GitHub Actions direct-to-Telegram; 15 min during cash-market hours, 30 min pre-market/after-hours on weekdays, hourly on weekends
+News deduplication: persistent in private Git repository
 
 Use /market for a live data check.""".format(
             upstox="connected (token present)" if settings.upstox_analytics_token else "not configured",
             users=len(settings.allowed_user_ids), capital=settings.capital_inr,
-            risk=settings.max_risk_per_trade_inr,
+            risk=settings.max_risk_per_trade_inr, watchlist=", ".join(settings.watchlist),
         ))
     else:
         await send_message(chat_id, "Unknown command. Use /help.")

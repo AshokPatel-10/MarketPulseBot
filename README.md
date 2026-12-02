@@ -6,19 +6,19 @@ A personal, read-only Indian market research bot for NIFTY, BANKNIFTY, NSE F&O s
 
 ## What it includes
 
-- Telegram bot commands: `/market`, `/scan`, `/news`, `/status`, `/help`.
+- Telegram commands: `/market`, `/nifty`, `/scan`, `/news`, `/events`, `/watchlist`, `/lotcost`, `/status`, `/help`.
 - 08:00 IST pre-market brief, 12:30 IST mid-session radar and 19:00 IST post-close / next-session scenarios, Monday–Friday.
-- A free RSS-based market event radar every 15 minutes during the Indian market window. GitHub Actions scheduling can be delayed, so this is not a guaranteed instant alert feed.
+- A high-impact event radar: 15-minute checks during Indian cash-market hours, 30-minute checks pre-market/after-hours on weekdays, and hourly checks on weekends. GitHub Actions scheduling can be delayed, so this is not a guaranteed instant alert feed.
 - Read-only Upstox market quotes, F&O universe discovery, option-chain PCR / OI walls for NIFTY and BANKNIFTY, and selected MCX futures quotes.
 - A deterministic, explainable rule set. No paid LLM API and no hidden AI data subscription.
-- No database required. The bot's authorized user IDs and secrets live in environment variables.
+- No paid database required. The news radar stores only hashed headline identifiers and timestamps in `data/news_seen.json` inside the private Git repository; secrets remain in environment variables / GitHub Secrets.
 
 ## Free service architecture
 
 | Component | Free service | Role |
 |---|---|---|
 | Bot/API | Render Free Web Service | HTTPS webhook receiver and report generator |
-| Scheduler | GitHub Actions | Calls the Render job endpoint at scheduled times |
+| Scheduler | GitHub Actions | Sends market reports through Render; scans and sends news directly to Telegram |
 | Market data | Upstox Analytics Token | Free read-only market-data and option-chain APIs |
 | News | Google News RSS | Public headline discovery and source links |
 | Messaging | Telegram Bot API | Sends reports to your private Telegram chat |
@@ -29,7 +29,7 @@ There is no paid database, paid news provider, paid AI API, or market-data scrap
 
 - Render Free Web Services spin down after 15 minutes without inbound traffic, and a cold start can take about a minute. The workflows first poll `/health`, then trigger the actual job. A Telegram command can also experience cold-start delay.
 - Render's free web services have 750 instance-hours per workspace per month, ephemeral local filesystems, and no persistent disk. This app deliberately does not rely on local files for essential state. See [Render Free](https://render.com/docs/free).
-- GitHub Free includes 2,000 Actions minutes/month for private repositories; standard Actions runners are free for public repositories. The 15-minute news scan should be well below the private-repo allocation in normal use, but check the account usage page. See [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions).
+- GitHub Free includes 2,000 Actions minutes/month for private repositories. The radar's schedule creates about 1,184 scan runs in a typical 30-day month, plus the three weekday report workflows. If each run stays under one billable minute, that is designed to fit the included allowance; private-run minutes are rounded up per job, so monitor actual usage. See [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions).
 - GitHub scheduled workflows are best-effort, not tick-accurate. Public-repository scheduled workflows can be disabled after prolonged repository inactivity. Keep the repository active and monitor the Actions tab.
 - Third-party free tiers and API terms can change. This is a free-tier hobby deployment, not a production-grade trading terminal.
 
@@ -110,12 +110,14 @@ In GitHub repository → **Settings → Secrets and variables → Actions → Ne
 | `RENDER_BASE_URL` | Your Render URL, e.g. `https://marketpulse-telegram-bot.onrender.com` |
 | `CRON_SECRET` | The exact same `CRON_SECRET` you set in Render |
 
-The four workflows are already included:
+The workflows are included:
 
 - `pre-market.yml`: 08:00 IST weekdays
 - `mid-session.yml`: 12:30 IST weekdays
 - `post-close.yml`: 19:00 IST weekdays
-- `news-radar.yml`: every 15 minutes from roughly 08:30 to 16:15 IST weekdays
+- `news-radar.yml`: every 15 minutes during the Indian cash-market window; every 30 minutes pre-market/after-hours on weekdays and hourly on weekends
+
+For the direct news radar, also add GitHub Actions secrets `TELEGRAM_BOT_TOKEN` and `ALLOWED_USER_IDS` (same values as Render). Set the repository's Actions workflow permission to **Read and write** so the workflow can persist deduplication state in `data/news_seen.json`. Unlike the scheduled market reports, the news radar does not wake or depend on Render.
 
 GitHub cron uses UTC. The workflow comments show the India-time conversion. Scheduled starts can be delayed by GitHub; use the Actions tab to inspect runs. You can also run a workflow manually from **Actions → select workflow → Run workflow**.
 
@@ -125,7 +127,8 @@ GitHub cron uses UTC. The workflow comments show the India-time conversion. Sche
 2. Send `/id` and copy your numeric Telegram user ID.
 3. Set `ALLOWED_USER_IDS` in Render and redeploy.
 4. Send `/status` and `/market`.
-5. In GitHub Actions, manually run **MarketPulse Pre-Market** to test a scheduled push.
+5. In GitHub Actions, manually run **MarketPulse Pre-Market** to test a scheduled report.
+6. Manually run **MarketPulse News Event Radar** to test direct news delivery and initialize the persistent deduplication file.
 
 Expected behaviour:
 - Without Upstox token: bot still sends news headlines and labels market data as not connected.
@@ -138,7 +141,10 @@ Expected behaviour:
 |---|---|
 | `/market` | Index, options structure, F&O movers, MCX futures, news |
 | `/scan` | F&O stock momentum scan |
-| `/news` | Recent news feed |
+| `/news` | Prioritised recent news |
+| `/events` | High-impact corporate/regulatory headlines (48h) |
+| `/watchlist` | Show the configured tracked stocks |
+| `/lotcost PREMIUM LOT_SIZE` | Calculate one-lot option premium outlay and risk checks |
 | `/status` | Configuration status |
 | `/help` | Commands and schedule |
 
@@ -151,8 +157,8 @@ The configured ₹50 per idea is a research guardrail, not an enforceable broker
 ## Data integrity and limitations
 
 - No scraping of NSE/BSE pages or their private website endpoints. NSE's site terms prohibit systematic automated data collection. Use an authorized broker data API for personal market-data access.
-- Google News RSS is a headline discovery layer, not an exchange filing feed. For corporate actions, verify the original NSE/BSE company announcement before acting.
-- Free sources do not provide a guaranteed 24/7, low-latency corporate-action firehose. The news radar polls on a 15-minute cadence and may miss or delay items.
+- Google News RSS is a headline discovery layer, not an exchange filing feed. The radar classifies corporate actions, results, regulatory actions, insolvency/default, material deals, and selected macro/commodity events; it suppresses routine market commentary. For corporate actions, verify the original NSE/BSE company announcement before acting.
+- Free sources do not provide a guaranteed 24/7, low-latency corporate-action firehose. The news radar polls on a 15-minute cadence during cash-market hours and may miss or delay items.
 - The app currently does not have exchange holiday calendars, live VWAP, market breadth, participant-wise FII/FPI OI, or tick-by-tick price alerts. It will not pretend these metrics are available.
 - No ML / LLM is used. The report logic is deterministic so data provenance and conditions remain inspectable.
 - This is personal research software, not investment advice. It is not a SEBI-registered investment adviser or research analyst.
@@ -184,6 +190,8 @@ pytest -q
 - **Telegram bot does not reply:** verify `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, and Render's `RENDER_EXTERNAL_URL`; inspect Render logs. Re-deploy after changing environment variables.
 - **Bot says private:** set the exact numeric ID returned by `/id` in `ALLOWED_USER_IDS`, then redeploy.
 - **Market data not connected:** regenerate the Upstox Analytics Token if revoked/expired and update `UPSTOX_ANALYTICS_TOKEN`.
-- **No scheduled messages:** check GitHub Actions are enabled; confirm the two repository secrets; open the workflow run logs. Confirm `CRON_SECRET` matches exactly on both platforms.
+- **No scheduled market reports:** check GitHub Actions are enabled; confirm `RENDER_BASE_URL` and `CRON_SECRET`; open the workflow run logs. Confirm `CRON_SECRET` matches exactly on both platforms.
 - **First request is slow:** this is expected on Render Free after idle spin-down.
-- **Duplicate / missed news:** RSS publication dates and GitHub scheduled runs are best-effort. Duplicate suppression is in-memory and can reset after a Render restart.
+- **News radar sends nothing:** confirm GitHub repository secrets `TELEGRAM_BOT_TOKEN` and `ALLOWED_USER_IDS`, run the workflow manually, and inspect its logs. These are separate from the similarly named Render variables.
+- **News radar cannot persist dedupe state:** set repository Actions workflow permissions to **Read and write**. The workflow commits only headline hashes and timestamps to `data/news_seen.json`.
+- **Duplicate / missed news:** Google News RSS publication dates and GitHub scheduled runs are best-effort. The radar keeps a six-hour lookback and persistent deduplication history; it is not a guaranteed real-time exchange alert feed.

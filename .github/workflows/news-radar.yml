@@ -1,20 +1,48 @@
 name: MarketPulse News Event Radar
+
 on:
   schedule:
-    - cron: '*/15 3-10 * * 1-5' # every 15 min, roughly 08:30-16:15 Asia/Kolkata
+    # 15 min during the Indian cash market; 30 min pre-market / after-hours; hourly weekends.
+    - cron: '*/15 3-10 * * 1-5'
+    - cron: '7,37 2,11-17 * * 1-5'
+    - cron: '7 2-17 * * 0,6'
   workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: marketpulse-news-radar-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Wake Render and scan recent event headlines
+          cache: 'pip'
+      - name: Install lightweight news-radar dependencies
+        run: pip install httpx python-dotenv tzdata
+      - name: Fetch, classify, deduplicate and send high-impact alerts
         env:
-          MARKETPULSE_JOB: news
-          RENDER_BASE_URL: ${{ secrets.RENDER_BASE_URL }}
-          CRON_SECRET: ${{ secrets.CRON_SECRET }}
-        run: python scripts/trigger.py
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ALLOWED_USER_IDS: ${{ secrets.ALLOWED_USER_IDS }}
+        run: python scripts/news_radar.py
+      - name: Persist deduplication state in the private repository
+        if: always()
+        run: |
+          if git diff --quiet -- data/news_seen.json; then
+            echo "No new alert history to persist."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/news_seen.json
+          git commit -m "chore: persist MarketPulse alert history [skip ci]"
+          git push

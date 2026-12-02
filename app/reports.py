@@ -54,13 +54,24 @@ async def _index_oi() -> dict[str, Any]:
                         premium = float(premium) if premium is not None else None
                     except (TypeError, ValueError):
                         premium = None
+                    bid = market.get("bid_price")
+                    ask = market.get("ask_price")
+                    spread_pct = None
+                    try:
+                        bid_value, ask_value = float(bid), float(ask)
+                        midpoint = (bid_value + ask_value) / 2
+                        if bid_value > 0 and ask_value >= bid_value and midpoint > 0:
+                            spread_pct = (ask_value - bid_value) / midpoint * 100
+                    except (TypeError, ValueError):
+                        pass
                     instrument_key = str(option.get("instrument_key") or "")
                     lot_size = contract_sizes.get(instrument_key)
                     summary["atm_options"].append({
                         "side": side,
                         "premium": premium,
-                        "bid": market.get("bid_price"),
-                        "ask": market.get("ask_price"),
+                        "bid": bid,
+                        "ask": ask,
+                        "spread_pct": spread_pct,
                         "oi": market.get("oi"),
                         "volume": market.get("volume"),
                         "delta": greeks.get("delta"),
@@ -150,10 +161,23 @@ async def build_report(kind: str) -> str:
                     ask = _money(option.get("ask"))
                     premium = _money(option.get("premium"))
                     lot = option.get("lot_size") or "unverified"
+                    spread = option.get("spread_pct")
+                    spread_text = f"{spread:.1f}%" if spread is not None else "n/a"
+                    delta = option.get("delta")
+                    iv = option.get("iv")
+                    try:
+                        greeks_text = f"delta {float(delta):.2f}, IV {float(iv):.1f}%" if delta is not None and iv is not None else "Greeks n/a"
+                    except (TypeError, ValueError):
+                        greeks_text = "Greeks n/a"
+                    try:
+                        liquidity_text = f"OI {int(float(option.get('oi'))):,}, volume {int(float(option.get('volume'))):,}"
+                    except (TypeError, ValueError):
+                        liquidity_text = "OI/volume n/a"
                     lines.append(
-                        f"  ATM {result.get('atm_strike')} {option['side']}: ask/indicative {premium}, "
-                        f"bid {bid}, ask {ask}, lot {lot}. {cost_note}"
+                        f"  ATM {result.get('atm_strike')} {option['side']}: indicative premium {premium}, "
+                        f"bid {bid}, ask {ask}, spread {spread_text}, lot {lot}. {greeks_text}; {liquidity_text}."
                     )
+                    lines.append(f"    Cost guardrail: {cost_note}")
             lines.append("")
 
         stocks = scan_fno_stocks(snapshot, limit=5)
@@ -194,11 +218,13 @@ async def build_report(kind: str) -> str:
         lines.append("")
 
     news = await fetch_news(hours=24, max_items=8)
-    lines.append("MARKET-MOVING NEWS (last 24h)")
+    lines.append("PRIORITISED INDIA MARKET NEWS (last 24h)")
     if news:
         for item in news[:8]:
             stamp = item["published_at"].astimezone(IST).strftime("%I:%M %p")
-            lines.append(f"• [{stamp}] {item['title']} — {item['source']}\n  {item['link']}")
+            label = f"{item.get('severity', 'LOW')} · {item.get('event_type', 'NEWS')}"
+            tracked = f" · tracked: {', '.join(item['watchlist_matches'])}" if item.get("watchlist_matches") else ""
+            lines.append(f"• [{stamp}] [{label}{tracked}] {item['title']} — {item['source']}\n  {item['link']}")
     else:
         lines.append("No matching recent headlines were returned by the free RSS feeds.")
     lines.append("")
@@ -245,7 +271,8 @@ async def build_news_alerts() -> list[str]:
     messages: list[str] = []
     for item in alerts:
         stamp = item["published_at"].astimezone(IST).strftime("%d %b %I:%M %p IST")
+        tracked = f"\nWatchlist match: {', '.join(item['watchlist_matches'])}" if item.get("watchlist_matches") else ""
         messages.append(
-            f"🚨 MARKET EVENT RADAR\n{item['title']}\nSource: {item['source']} | Published: {stamp}\n{item['link']}\n\nVerify the original exchange/company filing before reacting."
+            f"🚨 HIGH-IMPACT MARKET EVENT · {item['event_type']}\n{item['title']}\nSource: {item['source']} | Published: {stamp}{tracked}\n{item['link']}\n\nHeadline alert only. Verify the original NSE/BSE filing before reacting; not a buy/sell signal."
         )
     return messages

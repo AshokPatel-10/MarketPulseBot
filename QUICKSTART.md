@@ -72,10 +72,14 @@ python -c 'import secrets; print("TELEGRAM_WEBHOOK_SECRET="+secrets.token_urlsaf
 
 In GitHub repo → **Settings** → **Secrets and variables** → **Actions**, add:
 
-- `RENDER_BASE_URL` = the full Render URL, e.g. `https://marketpulse-telegram-bot.onrender.com` (no trailing slash)
+- `RENDER_BASE_URL` = the full Render URL (no trailing slash)
 - `CRON_SECRET` = exactly the same value configured on Render
+- `TELEGRAM_BOT_TOKEN` = the same BotFather token configured in Render
+- `ALLOWED_USER_IDS` = your Telegram numeric user ID(s), comma-separated, same as Render
 
-Ensure Actions are enabled. The four included workflows handle pre-market, midday, post-close and the 15-minute RSS event radar.
+Ensure Actions are enabled. Then open **Settings → Actions → General → Workflow permissions** and select **Read and write permissions**. The news radar saves only hashed headline IDs and timestamps in `data/news_seen.json` in this private repository. It sends news directly to Telegram and does not depend on Render being awake.
+
+The news radar checks every 15 minutes during Indian cash-market hours and every 30 minutes pre-market/after-hours on weekdays and hourly on weekends.
 
 ## 7. Allowlist your Telegram account
 
@@ -83,17 +87,17 @@ Ensure Actions are enabled. The four included workflows handle pre-market, midda
 - Copy the numeric user ID from its reply.
 - In Render → service → **Environment**, set `ALLOWED_USER_IDS` to that number.
 - Save/redeploy.
-- Send `/start`, then `/status`, `/market`, `/scan` and `/news`.
+- Send `/start`, then `/status`, `/market`, `/scan`, `/news`, `/events`, `/watchlist` and test `/lotcost 12.50 75`.
 
 ## 8. Verify scheduled messages
 
-In GitHub → **Actions**, run **MarketPulse Pre-Market** manually. Confirm the bot sends a report. Then inspect each workflow's run history.
+In GitHub → **Actions**, manually run **MarketPulse Pre-Market** and **MarketPulse News Event Radar**. Confirm the bot receives the report / alert scan completes, then inspect each workflow's run history.
 
 ## Free-tier reality check
 
 - Render Free sleeps after 15 minutes without inbound traffic; the first Telegram request after sleep can be slow.
 - Render's free filesystem is ephemeral. The bot intentionally has no essential local database/state.
-- GitHub Free includes 2,000 Actions minutes/month for private repositories. The 15-minute RSS schedule is best-effort and should normally remain within that allowance, but monitor billing/usage.
+- GitHub Free includes 2,000 Actions minutes/month for private repositories. The radar runs about 1,184 times in a typical 30-day month, plus three weekday report workflows. Private job minutes are rounded up, so monitor actual billing/usage.
 - Upstox Analytics Token is read-only and cannot place orders. It does not guarantee every instrument or data point will be available.
 - RSS headlines are not a substitute for NSE/BSE filings. Verify corporate actions against the original exchange/company announcement.
 - Free services and free APIs can change limits or terms. No service can promise 100% uptime or instant alerts at zero cost.
