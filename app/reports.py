@@ -1,0 +1,251 @@
+from __future__ import annotations
+
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from typing import Any
+
+from .analysis import analyse_option_chain, format_price, option_cost_check, scan_fno_stocks
+from .config import settings
+from .news import fetch_news, fetch_new_event_alerts
+from .upstox import UpstoxClient, collect_market_snapshot
+
+IST = ZoneInfo("Asia/Kolkata")
+
+
+def _money(value: Any) -> str:
+    try:
+        return f"₹{float(value):,.2f}"
+    except (TypeError, ValueError):
+        return "n/a"
+
+
+def _metric_line(name: str, metrics: dict[str, Any] | None) -> str:
+    return f"• {name}: {format_price(metrics)}"
+
+
+async def _index_oi() -> dict[str, Any]:
+    client = UpstoxClient()
+    if not client.enabled:
+        return {}
+    output: dict[str, Any] = {}
+    for name, key, expiry in (
+        ("NIFTY", "NSE_INDEX|Nifty 50", "current_week"),
+        ("BANKNIFTY", "NSE_INDEX|Nifty Bank", "current_month"),
+    ):
+        try:
+            chain = await client.option_chain(key, expiry)
+            summary = analyse_option_chain(chain) or {}
+            if chain and summary.get("spot") is not None:
+                contracts = await client.option_contracts(key, expiry)
+                contract_sizes = {
+                    str(item.get("instrument_key")): int(item.get("lot_size") or 0)
+                    for item in contracts
+                    if item.get("instrument_key")
+                }
+                atm = min(chain, key=lambda row: abs(float(row.get("strike_price") or 0) - float(summary["spot"])))
+                summary["atm_strike"] = float(atm.get("strike_price") or 0)
+                summary["atm_options"] = []
+                for side, field in (("CE", "call_options"), ("PE", "put_options")):
+                    option = atm.get(field) or {}
+                    market = option.get("market_data") or {}
+                    greeks = option.get("option_greeks") or {}
+                    premium = market.get("ask_price") or market.get("ltp")
+                    try:
+                        premium = float(premium) if premium is not None else None
+                    except (TypeError, ValueError):
+                        premium = None
+                    instrument_key = str(option.get("instrument_key") or "")
+                    lot_size = contract_sizes.get(instrument_key)
+                    summary["atm_options"].append({
+                        "side": side,
+                        "premium": premium,
+                        "bid": market.get("bid_price"),
+                        "ask": market.get("ask_price"),
+                        "oi": market.get("oi"),
+                        "volume": market.get("volume"),
+                        "delta": greeks.get("delta"),
+                        "iv": greeks.get("iv"),
+                        "lot_size": lot_size,
+                    })
+            output[name] = summary
+        except Exception as exc:  # One underlying failing must not cancel the entire briefing.
+            output[name] = {"error": str(exc)[:180]}
+    return output
+
+
+async def _top_stock_oi(stocks: list[dict[str, Any]], limit: int = 3) -> list[dict[str, Any]]:
+    client = UpstoxClient()
+    if not client.enabled:
+        return []
+    results: list[dict[str, Any]] = []
+    for stock in stocks[:limit]:
+        key = stock.get("instrument_key")
+        if not key:
+            continue
+        try:
+            chain = await client.option_chain(str(key), "current_month")
+            summary = analyse_option_chain(chain)
+            if summary:
+                results.append({"symbol": stock.get("symbol"), **summary})
+        except Exception as exc:
+            results.append({"symbol": stock.get("symbol"), "error": str(exc)[:140]})
+    return results
+
+
+async def build_report(kind: str) -> str:
+    now = datetime.now(IST)
+    heading = {
+        "preopen": "🌅 INDIA PRE-MARKET BRIEF",
+        "midday": "📡 MID-SESSION MARKET RADAR",
+        "close": "🌙 POST-CLOSE & NEXT-DAY PLAN",
+        "market": "📊 MARKET SNAPSHOT",
+        "scan": "🔎 F&O STOCK SCANNER",
+    }.get(kind, "📊 INDIA MARKET UPDATE")
+    lines = [heading, f"As of: {now:%d %b %Y, %I:%M %p IST}", ""]
+
+    try:
+        snapshot = await collect_market_snapshot()
+    except Exception as exc:
+        snapshot = {"available": False, "reason": str(exc)[:240]}
+
+    if not snapshot.get("available"):
+        lines += [
+            "MARKET DATA: NOT CONNECTED",
+            snapshot.get("reason", "Upstox market data unavailable."),
+            "Add a valid UPSTOX_ANALYTICS_TOKEN in Render to enable live quotes and option-chain analysis.",
+            "",
+        ]
+    else:
+        indices = snapshot.get("indices") or {}
+        lines += ["INDEX SNAPSHOT"]
+        lines.append(f"Quote snapshot fetched: {snapshot.get('fetched_at', 'timestamp unavailable')}")
+        lines.append(_metric_line("NIFTY 50", indices.get("NIFTY")))
+        lines.append(_metric_line("BANK NIFTY", indices.get("BANKNIFTY")))
+        lines.append(_metric_line("INDIA VIX", indices.get("INDIA_VIX")))
+        lines.append("")
+
+        oi = await _index_oi()
+        if oi:
+            lines.append("OPTION-CHAIN STRUCTURE (Upstox snapshot)")
+            for name in ("NIFTY", "BANKNIFTY"):
+                result = oi.get(name)
+                if not result:
+                    continue
+                if result.get("error"):
+                    lines.append(f"{name}: option chain unavailable — {result['error']}")
+                    continue
+                pcr = result.get("pcr_oi")
+                pcr_text = f"{pcr:.2f}" if pcr is not None else "n/a"
+                lines.append(
+                    f"{name}: spot {_money(result.get('spot'))} | PCR(OI) {pcr_text} | "
+                    f"call OI wall {result.get('call_wall') or 'n/a'} | put OI wall {result.get('put_wall') or 'n/a'}"
+                )
+                lines.append(f"  {result.get('bias')}; ΔOI calls {result.get('call_oi_change', 0):,.0f}, puts {result.get('put_oi_change', 0):,.0f}")
+                for option in result.get("atm_options", []):
+                    cost_note = option_cost_check(
+                        option.get("premium"), option.get("lot_size"),
+                        settings.capital_inr, settings.max_risk_per_trade_inr,
+                    )
+                    bid = _money(option.get("bid"))
+                    ask = _money(option.get("ask"))
+                    premium = _money(option.get("premium"))
+                    lot = option.get("lot_size") or "unverified"
+                    lines.append(
+                        f"  ATM {result.get('atm_strike')} {option['side']}: ask/indicative {premium}, "
+                        f"bid {bid}, ask {ask}, lot {lot}. {cost_note}"
+                    )
+            lines.append("")
+
+        stocks = scan_fno_stocks(snapshot, limit=5)
+        if stocks:
+            lines.append("F&O STOCK MOMENTUM WATCH (largest absolute observed moves ≥0.75%)")
+            for row in stocks:
+                volume = row.get("volume")
+                volume_text = f" | volume {volume:,.0f}" if volume is not None else ""
+                lines.append(f"• {row['symbol']}: {_money(row.get('last'))} ({row['change_pct']:+.2f}%){volume_text}")
+            lines.append("")
+            stock_oi = await _top_stock_oi(stocks, limit=3)
+            if stock_oi:
+                lines.append("TOP F&O STOCKS — MONTHLY OPTION-CHAIN CONTEXT")
+                for result in stock_oi:
+                    if result.get("error"):
+                        lines.append(f"• {result['symbol']}: option chain unavailable — {result['error']}")
+                        continue
+                    pcr = result.get("pcr_oi")
+                    pcr_text = f"{pcr:.2f}" if pcr is not None else "n/a"
+                    lines.append(
+                        f"• {result['symbol']}: PCR(OI) {pcr_text}; call OI wall {result.get('call_wall') or 'n/a'}; "
+                        f"put OI wall {result.get('put_wall') or 'n/a'}; {result.get('bias')}"
+                    )
+                lines.append("")
+        else:
+            lines += ["F&O STOCK MOMENTUM: no qualifying moves detected in available quotes.", ""]
+
+        commodities = snapshot.get("commodities") or []
+        if commodities:
+            lines.append("MCX FUTURES SNAPSHOT")
+            for row in commodities:
+                if row.get("last") is not None:
+                    pct = row.get("change_pct")
+                    pct_text = f"({pct:+.2f}%)" if pct is not None else ""
+                    lines.append(f"• {row['symbol']} {row.get('expiry') or ''}: {_money(row.get('last'))} {pct_text}")
+            lines.append("")
+        lines.append(f"Data provider: Upstox | current F&O universe detected: {snapshot.get('fno_count', 0)} symbols")
+        lines.append("")
+
+    news = await fetch_news(hours=24, max_items=8)
+    lines.append("MARKET-MOVING NEWS (last 24h)")
+    if news:
+        for item in news[:8]:
+            stamp = item["published_at"].astimezone(IST).strftime("%I:%M %p")
+            lines.append(f"• [{stamp}] {item['title']} — {item['source']}\n  {item['link']}")
+    else:
+        lines.append("No matching recent headlines were returned by the free RSS feeds.")
+    lines.append("")
+
+    if kind == "preopen":
+        lines += [
+            "TODAY'S PLAN",
+            "• First 15–30 minutes: avoid guessing the opening direction; wait for price to establish an opening range.",
+            "• Bullish trigger: price sustains above the opening-range high with index breadth/volume confirmation.",
+            "• Bearish trigger: price sustains below the opening-range low with breadth confirmation.",
+            "• No trade: price remains inside the range, data is stale, or option spreads are wide.",
+        ]
+    elif kind == "midday":
+        lines += [
+            "INTRADAY DECISION RULE",
+            "• Prefer only a fresh break-and-hold or failed-break/retest with the index and sector aligned.",
+            "• Do not chase a move already extended from VWAP/open; this scanner does not claim VWAP or relative-volume signals unless separately available.",
+            "• If no clean confirmation appears, stand aside.",
+        ]
+    elif kind == "close":
+        lines += [
+            "NEXT-SESSION SCENARIOS (conditional, not predictions)",
+            "• Bullish: index holds the prior session's key support and reclaims the prior range/high with improving breadth.",
+            "• Bearish: index loses prior session support and failed retests keep price below it.",
+            "• Range-bound: price remains between support/resistance and VIX/OI do not confirm expansion.",
+            "• Re-check overnight global cues, company filings, RBI/SEBI announcements and the opening gap before acting.",
+        ]
+    else:
+        lines += ["Use /help for commands. This is a data-led research feed, not an order signal."]
+
+    lines += [
+        "",
+        "₹5,000 CAPITAL GUARDRAIL",
+        f"Configured research risk cap: ₹{settings.max_risk_per_trade_inr:,.0f} per idea (guideline only; no broker-side enforcement).",
+        "For options, verify current premium × lot size. If one lot risks more than your limit, treat the setup as paper-trade only. Do not average down.",
+        "",
+        "DISCLAIMER: Research and educational information only; not a SEBI-registered investment adviser. No guaranteed outcomes. Verify live quotes, expiry, liquidity, lot size and charges with your broker.",
+    ]
+    return "\n".join(lines)
+
+
+async def build_news_alerts() -> list[str]:
+    alerts = await fetch_new_event_alerts(window_minutes=20)
+    messages: list[str] = []
+    for item in alerts:
+        stamp = item["published_at"].astimezone(IST).strftime("%d %b %I:%M %p IST")
+        messages.append(
+            f"🚨 MARKET EVENT RADAR\n{item['title']}\nSource: {item['source']} | Published: {stamp}\n{item['link']}\n\nVerify the original exchange/company filing before reacting."
+        )
+    return messages
