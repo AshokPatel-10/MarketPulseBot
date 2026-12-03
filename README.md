@@ -11,6 +11,10 @@ A personal, read-only Indian market research bot for NIFTY, BANKNIFTY, NSE F&O s
 - A high-impact event radar: 15-minute checks during Indian cash-market hours, 30-minute checks pre-market/after-hours on weekdays, and hourly checks on weekends. GitHub Actions scheduling can be delayed, so this is not a guaranteed instant alert feed.
 - Read-only Upstox market quotes, F&O universe discovery, option-chain PCR / OI walls for NIFTY and BANKNIFTY, and selected MCX futures quotes.
 - A deterministic, explainable rule set. No paid LLM API and no hidden AI data subscription.
+- Near-ATM CE/PE labels using both premium movement and OI movement: long call/put buildup, writing, short covering and long unwinding. Missing inputs remain unconfirmed.
+- F&O-universe advance/decline breadth, session-average/VWAP reference and five-level bid/ask depth imbalance when Upstox supplies those fields.
+- Conditional NIFTY/BANKNIFTY pivot maps (pivot, R1/R2, S1/S2) and a transparent directional signal balance; these are not probability forecasts or guaranteed targets.
+- Explicit data-coverage labels and a note when participant-wise FII/FPI and FII/DII flows are absent.
 - No paid database required. The news radar stores only hashed headline identifiers and timestamps in `data/news_seen.json` inside the private Git repository; secrets remain in environment variables / GitHub Secrets.
 
 ## Free service architecture
@@ -139,7 +143,8 @@ Expected behaviour:
 
 | Command | Function |
 |---|---|
-| `/market` | Index, options structure, F&O movers, MCX futures, news |
+| `/market` | Index, options structure, F&O breadth, F&O movers, MCX futures, news |
+| `/forecast` | Conditional NIFTY/BANKNIFTY levels, direction score and near-ATM CE/PE positioning |
 | `/scan` | F&O stock momentum scan |
 | `/news` | Prioritised recent news |
 | `/events` | High-impact corporate/regulatory headlines (48h) |
@@ -159,7 +164,10 @@ The configured ₹50 per idea is a research guardrail, not an enforceable broker
 - No scraping of NSE/BSE pages or their private website endpoints. NSE's site terms prohibit systematic automated data collection. Use an authorized broker data API for personal market-data access.
 - Google News RSS is a headline discovery layer, not an exchange filing feed. The radar classifies corporate actions, results, regulatory actions, insolvency/default, material deals, and selected macro/commodity events; it suppresses routine market commentary. For corporate actions, verify the original NSE/BSE company announcement before acting.
 - Free sources do not provide a guaranteed 24/7, low-latency corporate-action firehose. The news radar polls on a 15-minute cadence during cash-market hours and may miss or delay items.
-- The app currently does not have exchange holiday calendars, live VWAP, market breadth, participant-wise FII/FPI OI, or tick-by-tick price alerts. It will not pretend these metrics are available.
+- F&O breadth and session-average/VWAP reference / five-level bid-ask depth are shown only when Upstox returns the relevant fields. Order-book imbalance is resting displayed depth, not executed buyer/seller flow.
+- Participant-wise FII/FPI derivatives positioning and official FII/DII cash-flow data are not included in this snapshot; they are marked unavailable rather than inferred from price or OI.
+- Pivot levels are mechanical references calculated from session high, low and latest price. The directional score is a transparent signal balance, not a probability estimate or guaranteed target.
+- The app does not have exchange holiday calendars or tick-by-tick alerts.
 - No ML / LLM is used. The report logic is deterministic so data provenance and conditions remain inspectable.
 - This is personal research software, not investment advice. It is not a SEBI-registered investment adviser or research analyst.
 

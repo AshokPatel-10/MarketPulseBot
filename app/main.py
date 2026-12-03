@@ -12,6 +12,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from .config import settings
+from .analysis import option_cost_check
 from .news import fetch_news
 from .reports import build_news_alerts, build_report
 
@@ -86,12 +87,12 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="MarketPulse Telegram Bot", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="MarketPulse Telegram Bot", version="3.0.0", lifespan=lifespan)
 
 
 @app.get("/")
 async def root() -> dict[str, Any]:
-    return {"name": "MarketPulseBot", "version": "2.0.0", "status": "running", "health": "/health"}
+    return {"name": "MarketPulseBot", "version": "3.0.0", "status": "running", "health": "/health"}
 
 
 @app.get("/health")
@@ -140,6 +141,7 @@ async def _handle_command(message: dict[str, Any]) -> None:
         await send_message(chat_id, """📌 MARKETPULSE COMMANDS
 /market — Full market snapshot
 /nifty — NIFTY/Bank NIFTY option-chain structure
+/forecast — Conditional next-session levels and CE/PE positioning
 /scan — F&O stock momentum scan
 /news — Recent market headlines
 /events — High-impact corporate / regulatory events
@@ -151,6 +153,8 @@ async def _handle_command(message: dict[str, Any]) -> None:
 Scheduled reports: 08:00 pre-market, 12:30 mid-session, 19:00 post-close (weekdays, IST). The independent news radar checks every 15 minutes during the Indian cash-market window, every 30 minutes pre-market/after-hours on weekdays and hourly on weekends. GitHub schedule timing is best-effort.""")
     elif command in ("/market", "/nifty"):
         await send_message(chat_id, await build_report("market"))
+    elif command == "/forecast":
+        await send_message(chat_id, await build_report("forecast"))
     elif command == "/scan":
         await send_message(chat_id, await build_report("scan"))
     elif command == "/news":

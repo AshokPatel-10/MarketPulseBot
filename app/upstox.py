@@ -10,6 +10,7 @@ from typing import Any, Iterable
 import httpx
 
 from .config import settings
+from .intelligence import calculate_market_breadth
 
 log = logging.getLogger(__name__)
 API = "https://api.upstox.com/v2"
@@ -145,18 +146,23 @@ def quote_metrics(quote: dict[str, Any] | None) -> dict[str, Any] | None:
     if previous_close is None and last is not None and net_change is not None:
         previous_close = last - net_change
     change_pct = ((last - previous_close) / previous_close * 100) if last is not None and previous_close else None
+    average_price = _number(quote.get("average_price"))
+    vwap_gap_pct = (last-average_price)/average_price*100 if last is not None and average_price is not None and average_price>0 else None
+    depth = quote.get("depth") or quote.get("market_depth") or {}
+    buys, sells = depth.get("buy") or [], depth.get("sell") or []
+    buy_qty = sum(_number(x.get("quantity")) or 0 for x in buys)
+    sell_qty = sum(_number(x.get("quantity")) or 0 for x in sells)
+    total = buy_qty+sell_qty
+    imbalance = (buy_qty-sell_qty)/total*100 if total>0 else None
+    pressure = buy_qty/total*100 if total>0 else None
     return {
-        "last": last,
-        "open": _number(ohlc.get("open")),
-        "high": _number(ohlc.get("high")),
-        "low": _number(ohlc.get("low")),
-        "previous_close": previous_close,
-        "change": net_change,
-        "change_pct": change_pct,
-        "volume": _number(quote.get("volume")),
-        "average_price": _number(quote.get("average_price")),
-        "oi": _number(quote.get("oi")),
-        "timestamp": quote.get("timestamp") or quote.get("last_trade_time"),
+        "last":last,"open":_number(ohlc.get("open")),"high":_number(ohlc.get("high")),
+        "low":_number(ohlc.get("low")),"previous_close":previous_close,"change":net_change,
+        "change_pct":change_pct,"volume":_number(quote.get("volume")),"average_price":average_price,
+        "vwap":average_price,"vwap_gap_pct":vwap_gap_pct,
+        "depth_bid_qty":buy_qty if total>0 else None,"depth_ask_qty":sell_qty if total>0 else None,
+        "depth_imbalance_pct":imbalance,"buyer_pressure_pct":pressure,"oi":_number(quote.get("oi")),
+        "timestamp":quote.get("timestamp") or quote.get("last_trade_time"),
     }
 
 
@@ -244,15 +250,11 @@ async def collect_market_snapshot() -> dict[str, Any]:
                 **metrics,
             })
 
-    return {
-        "available": True,
-        "provider": "Upstox",
-        "fetched_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-        "indices": indices,
-        "fno_stocks": stocks,
-        "commodities": commodities,
-        "fno_count": len(fno_symbols),
-    }
+    breadth = calculate_market_breadth(stocks, expected_count=len(fno_symbols))
+    return {"available":True,"provider":"Upstox",
+            "fetched_at":datetime.now().astimezone().isoformat(timespec="seconds"),
+            "indices":indices,"fno_stocks":stocks,"breadth":breadth,
+            "commodities":commodities,"fno_count":len(fno_symbols)}
 
 
 def _expiry_string(value: Any) -> str | None:

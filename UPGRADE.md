@@ -1,4 +1,29 @@
-# MarketPulseBot v2 — upgrade an existing deployment
+# MarketPulseBot v2 → v3 — upgrade an existing deployment
+
+## v3 analytical upgrade
+
+This adds `/forecast` and improves `/market` plus scheduled reports:
+
+- Near-ATM CE/PE labels for long buildup, writing, short covering and long unwinding. A label requires premium change (full quote versus prior close) and OI change (option chain); missing inputs are unconfirmed.
+- Five nearest-to-spot strikes are sampled for NIFTY and BANKNIFTY, with confirmed sample coverage shown.
+- F&O-universe advance/decline breadth and five-level displayed bid/ask depth imbalance when supplied. Displayed depth is not executed order flow.
+- Session-average/VWAP reference, classic pivot/R1/R2/S1/S2 levels and a five-input directional lean.
+- Explicit disclosure when participant-wise FII/FPI derivatives and FII/DII cash flows are absent.
+
+The score is a rule-based directional lean, not a statistical probability or guaranteed target. Pivot levels are mechanical references. No new API key, database, paid service or environment variable is required.
+
+## v3 upgrade steps
+
+1. Push this commit to `main`.
+2. Let Render auto-deploy, or trigger a manual deploy.
+3. Test `/forecast`, then `/market` and `/status` in Telegram.
+4. Keep existing credentials; no new secrets are required.
+
+---
+
+Historical v2 migration notes follow.
+
+
 
 This guide is for an already-running MarketPulseBot deployment. It does not require a new Render service or a new Telegram bot.
 
